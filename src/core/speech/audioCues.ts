@@ -1,7 +1,6 @@
 export type AudioCueKind = 'enter' | 'enter_nav' | 'exit' | 'cue' | 'timer_done';
 
 let sharedAudioCtx: AudioContext | null = null;
-let audioUnlocked = false;
 
 export function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -16,21 +15,21 @@ export function getAudioContext(): AudioContext | null {
 }
 
 /**
- * Unlocks Web Audio & speechSynthesis on first user pointer gesture (required on iOS/iPadOS Safari).
+ * Unlocks Web Audio & warms up speechSynthesis on user pointer gestures (required on iOS/iPadOS/Android).
+ * IMPORTANT: Never call speechSynthesis.speak('') + cancel() here, as an immediate cancel()
+ * right before a real utterance silently drops speech on Chrome Android and Safari.
  */
 export function unlockAudioOnFirstGesture(): void {
-  if (audioUnlocked) return;
-  audioUnlocked = true;
   const ctx = getAudioContext();
   if (ctx && ctx.state === 'suspended') {
     void ctx.resume().catch(() => {});
   }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
-      const silent = new SpeechSynthesisUtterance('');
-      silent.volume = 0;
-      window.speechSynthesis.speak(silent);
-      window.speechSynthesis.cancel();
+      window.speechSynthesis.getVoices();
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
     } catch {
       // Ignore browser restrictions
     }

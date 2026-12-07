@@ -13,7 +13,7 @@ import type {
   ToolbarLocation,
   VoiceEngineType,
 } from '../../core/model/types';
-import { neuralDownloadState, speechEngine } from '../../core/speech/speechEngine';
+import { browserVoicesVersion, neuralDownloadState, speechEngine } from '../../core/speech/speechEngine';
 import { compressImageFile, createLocalBackup } from '../../core/storage/db';
 import {
   searchArasaacSymbols,
@@ -325,6 +325,7 @@ export default function EditorPanel({ onClose }: { onClose: () => void }) {
   };
 
   const localSymbols = searchLocalSymbols(symQuery);
+  void browserVoicesVersion.value;
   const allVoices = speechEngine.listAllVoices(ps.locale || 'es');
 
   return (

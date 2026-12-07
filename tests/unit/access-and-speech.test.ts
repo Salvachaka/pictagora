@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AuditoryTouchTracker,
   DwellTracker,
@@ -6,7 +6,7 @@ import {
 } from '../../src/core/access/accessController';
 import { buildAudioCacheKey, NeuralAudioCache } from '../../src/core/speech/audioCache';
 import { applyPronunciationExceptions } from '../../src/core/speech/pronunciation';
-import { SpeechEngine } from '../../src/core/speech/speechEngine';
+import { isSpeaking, SpeechEngine } from '../../src/core/speech/speechEngine';
 import { createCoreEsPageSet } from '../../src/data/presets/es';
 
 describe('Accessibility state machines & Speech utilities', () => {
@@ -92,5 +92,145 @@ describe('Accessibility state machines & Speech utilities', () => {
     const engine = new SpeechEngine();
     engine.stop();
     expect(engine.getQueueLength()).toBe(0);
+  });
+
+  it('speaks synchronously when idle, prioritizes local Spanish voices, and recovers from errors/interrupts', async () => {
+    vi.useFakeTimers();
+
+    class MockUtterance {
+      text: string;
+      lang = '';
+      rate = 1;
+      pitch = 1;
+      voice: SpeechSynthesisVoice | null = null;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: ((ev: { error: string }) => void) | null = null;
+      onboundary: ((ev: { charIndex: number }) => void) | null = null;
+      constructor(text: string) {
+        this.text = text;
+      }
+    }
+
+    const spoken: MockUtterance[] = [];
+    let cancelCount = 0;
+    const mockVoices = [
+      { voiceURI: 'en-online', name: 'Google US English Natural', lang: 'en-US', localService: false, default: false },
+      { voiceURI: 'es-online', name: 'Google español Online', lang: 'es-ES', localService: false, default: false },
+      { voiceURI: 'es-local', name: 'Paulina', lang: 'es-MX', localService: true, default: false },
+    ] as unknown as SpeechSynthesisVoice[];
+
+    const mockSynth = {
+      speaking: false,
+      pending: false,
+      paused: false,
+      getVoices: () => mockVoices,
+      speak: (u: MockUtterance) => {
+        spoken.push(u);
+        mockSynth.speaking = true;
+      },
+      cancel: () => {
+        cancelCount += 1;
+        mockSynth.speaking = false;
+        mockSynth.pending = false;
+      },
+      resume: () => {
+        mockSynth.paused = false;
+      },
+      addEventListener: () => {},
+    };
+
+    const origWindow = globalThis.window;
+    const origUtter = globalThis.SpeechSynthesisUtterance;
+    Object.defineProperty(globalThis, 'window', {
+      value: { speechSynthesis: mockSynth, addEventListener: () => {} },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', {
+      value: MockUtterance,
+      configurable: true,
+    });
+
+    try {
+      const engine = new SpeechEngine();
+
+      // 1. Voice ranking: local Spanish strictly beats online Spanish & online English
+      const ranked = engine.listBrowserVoices('es');
+      expect(ranked[0].id).toBe('es-local');
+      expect(ranked[1].id).toBe('es-online');
+      expect(ranked[2].id).toBe('en-online');
+
+      // 2. Idle speak is 100% synchronous with ZERO unnecessary cancel()
+      engine.speak('yo', {
+        engine: 'browser',
+        voiceId: '',
+        locale: 'es',
+        rate: 1,
+        pitch: 1,
+        exceptions: [],
+      });
+      expect(cancelCount).toBe(0);
+      expect(spoken).toHaveLength(1);
+      expect(spoken[0].voice?.voiceURI).toBe('es-local');
+      expect(isSpeaking.value).toBe(true);
+
+      // 3. Rapid interrupt cancels active utterance and schedules new speech cleanly without stale onerror race
+      const firstUtter = spoken[0];
+      engine.speak('quiero', {
+        engine: 'browser',
+        voiceId: 'es-online',
+        locale: 'es',
+        rate: 1,
+        pitch: 1,
+        exceptions: [],
+      });
+      expect(cancelCount).toBe(1);
+      // Stale onerror from canceled first utterance must NOT break second utterance
+      firstUtter.onerror?.({ error: 'canceled' });
+      vi.advanceTimersByTime(60);
+      expect(spoken).toHaveLength(2);
+      expect(spoken[1].text).toBe('quiero');
+      expect(spoken[1].voice?.voiceURI).toBe('es-online');
+      expect(isSpeaking.value).toBe(true);
+
+      // 4. Online voice error triggers automatic fallback retry with default OS voice (voice = null)
+      spoken[1].onerror?.({ error: 'network' });
+      await Promise.resolve();
+      expect(spoken).toHaveLength(3);
+      expect(spoken[2].text).toBe('quiero');
+      expect(spoken[2].voice).toBeNull();
+      expect(spoken[2].lang).toBe('es-MX');
+
+      // Finish utterance
+      mockSynth.speaking = false;
+      spoken[2].onend?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(isSpeaking.value).toBe(false);
+
+      // 5. 'not-allowed' queues gesture retry and flushes cleanly on pointerup/click
+      engine.speak('agua', {
+        engine: 'browser',
+        voiceId: '',
+        locale: 'es',
+        rate: 1,
+        pitch: 1,
+        exceptions: [],
+      });
+      expect(spoken).toHaveLength(4);
+      mockSynth.speaking = false;
+      spoken[3].onerror?.({ error: 'not-allowed' });
+      await Promise.resolve();
+      engine.flushPendingGestureRetry();
+      vi.advanceTimersByTime(60);
+      expect(spoken).toHaveLength(5);
+      expect(spoken[4].text).toBe('agua');
+
+      engine.stop();
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true });
+      Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', { value: origUtter, configurable: true });
+    }
   });
 });

@@ -37,7 +37,7 @@ import type {
   SyncEnvelope,
   UserProfile,
 } from '../core/model/types';
-import { playAudioCue, unlockAudioOnFirstGesture } from '../core/speech/audioCues';
+import { playAudioCue } from '../core/speech/audioCues';
 import { speechEngine } from '../core/speech/speechEngine';
 import {
   createLocalBackup,
@@ -327,7 +327,7 @@ export function navigateToPage(pageId: string, isVisit = false): void {
   syncScannerWithCurrentPage();
 }
 
-export function speakText(text: string, interrupt = true, deferUntilTouchEnd = false): void {
+export function speakText(text: string, interrupt = true): void {
   const settings = activeProfile.value.settings;
   const ps = activePageSet.value;
   speechEngine.speak(text, {
@@ -338,15 +338,14 @@ export function speakText(text: string, interrupt = true, deferUntilTouchEnd = f
     pitch: settings.speechPitch,
     exceptions: settings.pronunciationExceptions,
     interrupt,
-    deferUntilTouchEnd,
   });
 }
 
-export function speakCurrentMessage(deferUntilTouchEnd = false): void {
+export function speakCurrentMessage(): void {
   const sentence = toSpokenSentence(messageSignal.value.tokens);
   if (!sentence) return;
   localPredictor.learnSentence(sentence);
-  speakText(sentence, true, deferUntilTouchEnd);
+  speakText(sentence, true);
 }
 
 export function stopAllAudioAndScan(): void {
@@ -366,12 +365,7 @@ export function applyInflectionTag(tag: string): void {
   speakText(nextWord, true);
 }
 
-export function activateElement(
-  element: AacElement,
-  fromScanner = false,
-  deferSpeechUntilTouchEnd = false,
-): void {
-  unlockAudioOnFirstGesture();
+export function activateElement(element: AacElement, fromScanner = false): void {
   const settings = activeProfile.value.settings;
   const now = Date.now();
 
@@ -388,8 +382,7 @@ export function activateElement(
     const decision = auditoryTouchTracker.tap(element.id);
     if (decision === 'preview') {
       auditoryPreviewIdSignal.value = element.id;
-      playAudioCue('cue');
-      speakText(element.audioCue || element.label, true, deferSpeechUntilTouchEnd);
+      speakText(element.audioCue || element.label, true);
       return;
     }
     auditoryPreviewIdSignal.value = null;
@@ -400,7 +393,11 @@ export function activateElement(
   const changedPage = nav.currentPageId !== navSignal.value.currentPageId;
   navSignal.value = nav;
 
-  playAudioCue(changedPage ? 'enter_nav' : 'enter');
+  const willSpeak = effects.speakImmediate.length > 0 || effects.speakMessage;
+  // Avoid playing a competing WebAudio oscillator right before speechSynthesis on iOS AVAudioSession
+  if (!willSpeak) {
+    playAudioCue(changedPage ? 'enter_nav' : 'enter');
+  }
 
   // Clear guided search when target reached
   if (guidedSearchSignal.value?.targetElementId === element.id) {
@@ -421,9 +418,9 @@ export function activateElement(
 
   if (effects.stopSound) speechEngine.stop();
   for (const phrase of effects.speakImmediate) {
-    speakText(phrase, true, deferSpeechUntilTouchEnd);
+    speakText(phrase, true);
   }
-  if (effects.speakMessage) speakCurrentMessage(deferSpeechUntilTouchEnd);
+  if (effects.speakMessage) speakCurrentMessage();
   if (effects.clearMessage) messageSignal.value = clearMessage(messageSignal.value);
   if (effects.backspace) messageSignal.value = backspaceToken(messageSignal.value);
   if (effects.undoMessage) messageSignal.value = undoMessage(messageSignal.value);

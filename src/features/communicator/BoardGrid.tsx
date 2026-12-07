@@ -21,6 +21,8 @@ import {
 } from '../../state/appStore';
 import { SymbolView } from './SymbolView';
 
+let lastGridPointerType = 'mouse';
+
 export function BoardGrid() {
   const page = activePage.value;
   const layout = activeLayout.value;
@@ -140,9 +142,15 @@ export function BoardGrid() {
       }
 
       const handlePointerDown = (e: PointerEvent) => {
+        lastGridPointerType = e.pointerType || 'mouse';
         if (isEditing) return;
-        if (settings.accessMethod === 'touch_enter' || settings.accessMethod === 'auditory_touch') {
-          activateElement(validElement, false, e.pointerType === 'touch');
+        // On touchscreens (iOS Safari / Chrome iOS / Android), pointerdown is NOT a valid
+        // user gesture for speechSynthesis.speak(); touch taps always activate inside onClick.
+        if (
+          lastGridPointerType !== 'touch' &&
+          (settings.accessMethod === 'touch_enter' || settings.accessMethod === 'auditory_touch')
+        ) {
+          activateElement(validElement);
         }
       };
 
@@ -151,9 +159,11 @@ export function BoardGrid() {
           void handleCellEditClick(col, row, validElement);
           return;
         }
-        // Keyboard activation (detail === 0) works in all access modes; pointer clicks activate touch_exit/dwell/scanning
+        // Always handle touch taps, keyboard activation (detail === 0), and touch_exit/dwell/scanning inside click
+        // so iOS WebKit and Android Chrome ALWAYS receive a valid synchronous click gesture for speechSynthesis.
         if (
           e.detail === 0 ||
+          lastGridPointerType === 'touch' ||
           settings.accessMethod === 'touch_exit' ||
           settings.accessMethod === 'mouse_dwell' ||
           settings.accessMethod === 'scanning'

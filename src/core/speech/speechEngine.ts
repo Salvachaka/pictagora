@@ -1,7 +1,6 @@
 import { signal } from '@preact/signals';
 import type { PronunciationException, VoiceEngineType } from '../model/types';
 import { buildAudioCacheKey, NeuralAudioCache } from './audioCache';
-import { unlockAudioOnFirstGesture } from './audioCues';
 import { applyPronunciationExceptions } from './pronunciation';
 
 export interface VoiceOption {
@@ -21,7 +20,6 @@ export interface SpeakOptions {
   pitch: number;
   exceptions: PronunciationException[];
   interrupt?: boolean;
-  deferUntilTouchEnd?: boolean;
   onWordBoundary?: (charIndex: number) => void;
 }
 
@@ -64,10 +62,7 @@ export class SpeechEngine {
   private activeSource: AudioBufferSourceNode | null = null;
   private activeUtterance: SpeechSynthesisUtterance | null = null;
   private watchdogTimer: ReturnType<typeof setTimeout> | null = null;
-  private startGuardTimer: ReturnType<typeof setTimeout> | null = null;
-  private retryTimer: ReturnType<typeof setTimeout> | null = null;
-  private keepAliveTimer: ReturnType<typeof setInterval> | null = null;
-  private pendingGestureRetry: QueuedSpeech | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
   private processing = false;
   private neuralSynthesizer:
     | ((text: string, voiceId: string, rate: number) => Promise<ArrayBuffer | null>)
@@ -78,35 +73,19 @@ export class SpeechEngine {
   }
 
   private initBrowserHooks(): void {
-    if (typeof window === 'undefined') return;
-
-    if ('speechSynthesis' in window) {
-      try {
-        // Kick off asynchronous voice loading on mobile Chrome/Safari immediately
-        window.speechSynthesis.getVoices();
-        const onVoicesChanged = () => {
-          browserVoicesVersion.value += 1;
-        };
-        if (typeof window.speechSynthesis.addEventListener === 'function') {
-          window.speechSynthesis.addEventListener('voiceschanged', onVoicesChanged);
-        } else {
-          window.speechSynthesis.onvoiceschanged = onVoicesChanged;
-        }
-      } catch {
-        // Ignore restricted environments
-      }
-    }
-
-    // Fallback for mobile browsers (iOS Safari / Android Chrome) where pointerdown is NOT
-    // an activation-triggering event for speechSynthesis.speak(): flush deferred/rejected
-    // speech synchronously inside touchend or click of the same tap.
-    if (typeof window.addEventListener === 'function') {
-      const flush = () => {
-        unlockAudioOnFirstGesture();
-        this.flushPendingGestureRetry();
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.getVoices();
+      const onVoicesChanged = () => {
+        browserVoicesVersion.value += 1;
       };
-      window.addEventListener('touchend', flush, { capture: true, passive: true });
-      window.addEventListener('click', flush, { capture: true, passive: true });
+      if (typeof window.speechSynthesis.addEventListener === 'function') {
+        window.speechSynthesis.addEventListener('voiceschanged', onVoicesChanged);
+      } else {
+        window.speechSynthesis.onvoiceschanged = onVoicesChanged;
+      }
+    } catch {
+      // Ignore restricted environments
     }
   }
 
@@ -123,17 +102,34 @@ export class SpeechEngine {
       .map((v) => {
         const lowerName = v.name.toLowerCase();
         const lowerLang = v.lang.toLowerCase();
-        const langMatches = lowerLang === langPrefix || lowerLang.startsWith(`${langPrefix}-`) || lowerLang.startsWith(`${langPrefix}_`);
+        const langMatches =
+          lowerLang === langPrefix ||
+          lowerLang.startsWith(`${langPrefix}-`) ||
+          lowerLang.startsWith(`${langPrefix}_`);
 
         // Language match is a strict tier (+200) so non-matching languages never beat target language
         let score = langMatches ? 200 : 10;
 
-        // Strongly prefer on-device localService voices: remote/cloud voices fail offline and intermittently on mobile
+        // Strongly prefer on-device localService voices over flaky cloud/online voices
         if (v.localService) {
           score += 60;
         }
         if (v.default && langMatches) {
           score += 10;
+        }
+
+        // Deprioritize iOS novelty voices so natural Spanish voices rank first
+        if (
+          lowerName.includes('eddy') ||
+          lowerName.includes('flo') ||
+          lowerName.includes('grandma') ||
+          lowerName.includes('grandpa') ||
+          lowerName.includes('reed') ||
+          lowerName.includes('rocko') ||
+          lowerName.includes('sandy') ||
+          lowerName.includes('shelley')
+        ) {
+          score -= 40;
         }
 
         if (lowerName.includes('enhanced') || lowerName.includes('premium')) score += 25;
@@ -172,10 +168,6 @@ export class SpeechEngine {
     return [...NEURAL_SPANISH_VOICES, ...this.listBrowserVoices(preferredLocale)];
   }
 
-  /**
-   * Dynamically prepares an open-source client-side neural engine (Kokoro-82M or Piper WASM)
-   * on user demand without bloating the initial bundle or requiring COOP/COEP headers.
-   */
   async prepareNeuralEngine(engine: 'kokoro' | 'piper'): Promise<boolean> {
     neuralDownloadState.value = { status: 'loading', engine, progress: 15 };
     try {
@@ -217,38 +209,17 @@ export class SpeechEngine {
   }
 
   speak(rawText: string, options: SpeakOptions): void {
-    unlockAudioOnFirstGesture();
     const cleaned = applyPronunciationExceptions(rawText, options.exceptions, options.locale).trim();
     if (!cleaned) return;
 
-    if (options.deferUntilTouchEnd) {
-      if (options.interrupt !== false) {
-        this.resetPlayback(true);
-      }
-      this.pendingGestureRetry = {
-        id: this.nextId++,
-        text: cleaned,
-        options: { ...options, deferUntilTouchEnd: false },
-      };
-      return;
-    }
-
-    let wasSynthActive = false;
     if (options.interrupt !== false) {
-      wasSynthActive = this.resetPlayback(true);
+      this.resetPlayback(true);
     }
 
     this.queue.push({ id: this.nextId++, text: cleaned, options });
     if (!this.processing) {
-      void this.drainQueue(this.generation, wasSynthActive);
+      void this.drainQueue(this.generation);
     }
-  }
-
-  flushPendingGestureRetry(): void {
-    const pending = this.pendingGestureRetry;
-    if (!pending) return;
-    this.pendingGestureRetry = null;
-    this.speak(pending.text, { ...pending.options, interrupt: true });
   }
 
   stop(): void {
@@ -265,25 +236,15 @@ export class SpeechEngine {
       clearTimeout(this.watchdogTimer);
       this.watchdogTimer = null;
     }
-    if (this.startGuardTimer) {
-      clearTimeout(this.startGuardTimer);
-      this.startGuardTimer = null;
-    }
-    if (this.retryTimer) {
-      clearTimeout(this.retryTimer);
-      this.retryTimer = null;
-    }
-    if (this.keepAliveTimer) {
-      clearInterval(this.keepAliveTimer);
-      this.keepAliveTimer = null;
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
     }
   }
 
-  private resetPlayback(cancelBrowserSynth: boolean): boolean {
-    const hadActiveUtterance = this.activeUtterance !== null;
+  private resetPlayback(cancelBrowserSynth: boolean): void {
     this.generation += 1;
     this.queue = [];
-    this.pendingGestureRetry = null;
     this.clearTimers();
     this.activeUtterance = null;
 
@@ -296,14 +257,10 @@ export class SpeechEngine {
       this.activeSource = null;
     }
 
-    let wasSynthActive = false;
     if (cancelBrowserSynth && typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         const synth = window.speechSynthesis;
-        wasSynthActive = Boolean(hadActiveUtterance || synth.speaking || synth.pending || synth.paused);
-        // Only cancel when synth is actually active; unconditional cancel() before speak()
-        // causes silent speech drops in Chrome Android and Safari.
-        if (wasSynthActive) {
+        if (synth.speaking || synth.pending) {
           synth.cancel();
         }
       } catch {
@@ -312,13 +269,11 @@ export class SpeechEngine {
     }
 
     this.processing = false;
-    return wasSynthActive;
   }
 
-  private async drainQueue(gen: number, initialDelayAfterCancel: boolean): Promise<void> {
+  private async drainQueue(gen: number): Promise<void> {
     this.processing = true;
     isSpeaking.value = true;
-    let delayAfterCancel = initialDelayAfterCancel;
 
     while (this.queue.length > 0 && gen === this.generation) {
       const item = this.queue.shift()!;
@@ -333,10 +288,9 @@ export class SpeechEngine {
       }
 
       if (!spokenWithNeural) {
-        // Keep browser speak synchronous (zero microtask delay) whenever not waiting on neural
-        // so strict mobile browsers preserve the user-gesture activation token.
-        await this.speakWithBrowser(item, gen, delayAfterCancel, false);
-        delayAfterCancel = false;
+        // IMPORTANT: Speak synchronously inside the caller's click gesture stack (zero setTimeout /
+        // zero microtask hop before synth.speak), which is strictly required by iOS WebKit (Safari & Chrome iOS).
+        await this.speakWithBrowser(item, gen, false);
       }
     }
 
@@ -412,7 +366,6 @@ export class SpeechEngine {
   private speakWithBrowser(
     item: QueuedSpeech,
     gen: number,
-    delayAfterCancel: boolean,
     useDefaultFallback: boolean,
   ): Promise<void> {
     if (typeof window === 'undefined' || !('speechSynthesis' in window) || gen !== this.generation) {
@@ -472,10 +425,6 @@ export class SpeechEngine {
 
         utter.onstart = () => {
           started = true;
-          if (this.startGuardTimer) {
-            clearTimeout(this.startGuardTimer);
-            this.startGuardTimer = null;
-          }
         };
 
         utter.onboundary = (e) => {
@@ -494,14 +443,7 @@ export class SpeechEngine {
             return;
           }
 
-          // Strict iOS Safari gesture restriction on pointerdown -> replay on pointerup/click of same tap
-          if (errCode === 'not-allowed') {
-            this.pendingGestureRetry = item;
-            finish();
-            return;
-          }
-
-          // Automatic fallback: if a chosen/online voice errored, retry once with OS default voice
+          // If a chosen/online voice errored, retry once with OS default voice (voice = null)
           if (!useDefaultFallback) {
             if (gen === this.generation) {
               this.clearTimers();
@@ -510,75 +452,48 @@ export class SpeechEngine {
               }
             }
             finished = true;
-            void this.speakWithBrowser(item, gen, false, true).then(resolve);
+            void this.speakWithBrowser(item, gen, true).then(resolve);
             return;
           }
 
           finish();
         };
 
-        const dispatchSpeak = () => {
-          if (finished || gen !== this.generation) {
-            finish();
-            return;
-          }
+        if (synth.paused) {
+          synth.resume();
+        }
 
+        // Watchdog guards against Safari/Chrome speechSynthesis stalls
+        const maxDurationMs = Math.max(3000, item.text.length * 200);
+        this.watchdogTimer = setTimeout(() => {
+          if (gen !== this.generation) return;
+          try {
+            if (synth.speaking || synth.pending) {
+              synth.cancel();
+            }
+          } catch {
+            // Ignore
+          }
+          finish();
+        }, maxDurationMs);
+
+        // Poll completion / unstick paused state for iOS WKWebView where onend sometimes doesn't fire
+        this.pollTimer = setInterval(() => {
+          if (finished || gen !== this.generation) return;
           try {
             if (synth.paused) {
               synth.resume();
             }
-
-            // Watchdog guards against Safari/Chrome speechSynthesis stalls
-            const maxDurationMs = Math.max(6000, item.text.length * 220);
-            this.watchdogTimer = setTimeout(() => {
-              if (gen !== this.generation) return;
-              try {
-                if (synth.speaking || synth.pending) {
-                  synth.cancel();
-                }
-              } catch {
-                // Ignore
-              }
+            if (started && !synth.speaking && !synth.pending) {
               finish();
-            }, maxDurationMs);
-
-            // Start-guard: unstick Chrome/Safari if engine stayed paused after screen lock / tab switch
-            this.startGuardTimer = setTimeout(() => {
-              if (finished || started || gen !== this.generation) return;
-              try {
-                if (synth.paused) {
-                  synth.resume();
-                }
-              } catch {
-                // Ignore
-              }
-            }, 450);
-
-            // Gentle keep-alive for Chrome's long-utterance silent-pause bug
-            this.keepAliveTimer = setInterval(() => {
-              if (finished || gen !== this.generation) return;
-              try {
-                if (synth.speaking && synth.paused) {
-                  synth.resume();
-                }
-              } catch {
-                // Ignore
-              }
-            }, 10_000);
-
-            synth.speak(utter);
+            }
           } catch {
-            finish();
+            // Ignore
           }
-        };
+        }, 250);
 
-        if (delayAfterCancel) {
-          // Small yield after speechSynthesis.cancel() avoids the Chrome Android/Safari bug
-          // where speak() in the exact same tick as cancel() is silently dropped.
-          this.retryTimer = setTimeout(dispatchSpeak, 50);
-        } else {
-          dispatchSpeak();
-        }
+        // Synchronous speak inside the active user gesture (required by iOS Safari & Chrome iOS)
+        synth.speak(utter);
       } catch {
         resolve();
       }

@@ -174,7 +174,7 @@ describe('Accessibility state machines & Speech utilities', () => {
       expect(spoken[0].voice?.voiceURI).toBe('es-local');
       expect(isSpeaking.value).toBe(true);
 
-      // 3. Rapid interrupt cancels active utterance and schedules new speech cleanly without stale onerror race
+      // 3. Rapid interrupt cancels active utterance and speaks synchronously without stale onerror race
       const firstUtter = spoken[0];
       engine.speak('quiero', {
         engine: 'browser',
@@ -187,7 +187,6 @@ describe('Accessibility state machines & Speech utilities', () => {
       expect(cancelCount).toBe(1);
       // Stale onerror from canceled first utterance must NOT break second utterance
       firstUtter.onerror?.({ error: 'canceled' });
-      vi.advanceTimersByTime(60);
       expect(spoken).toHaveLength(2);
       expect(spoken[1].text).toBe('quiero');
       expect(spoken[1].voice?.voiceURI).toBe('es-online');
@@ -201,49 +200,13 @@ describe('Accessibility state machines & Speech utilities', () => {
       expect(spoken[2].voice).toBeNull();
       expect(spoken[2].lang).toBe('es-MX');
 
-      // Finish utterance
+      // 5. Missing onend on iOS WKWebView is still cleaned up by completion poll once synth.speaking becomes false
+      spoken[2].onstart?.();
       mockSynth.speaking = false;
-      spoken[2].onend?.();
+      vi.advanceTimersByTime(300);
       await Promise.resolve();
       await Promise.resolve();
       expect(isSpeaking.value).toBe(false);
-
-      // 5. 'not-allowed' queues gesture retry and flushes cleanly on pointerup/click
-      engine.speak('agua', {
-        engine: 'browser',
-        voiceId: '',
-        locale: 'es',
-        rate: 1,
-        pitch: 1,
-        exceptions: [],
-      });
-      expect(spoken).toHaveLength(4);
-      mockSynth.speaking = false;
-      spoken[3].onerror?.({ error: 'not-allowed' });
-      await Promise.resolve();
-      engine.flushPendingGestureRetry();
-      vi.advanceTimersByTime(60);
-      expect(spoken).toHaveLength(5);
-      expect(spoken[4].text).toBe('agua');
-
-      // 6. deferUntilTouchEnd defers mobile pointerdown speech until touchend/click flush
-      mockSynth.speaking = false;
-      spoken[4].onend?.();
-      await Promise.resolve();
-      await Promise.resolve();
-      engine.speak('hola', {
-        engine: 'browser',
-        voiceId: '',
-        locale: 'es',
-        rate: 1,
-        pitch: 1,
-        exceptions: [],
-        deferUntilTouchEnd: true,
-      });
-      expect(spoken).toHaveLength(5); // Not dispatched during touch pointerdown
-      engine.flushPendingGestureRetry(); // Dispatched synchronously on touchend/click
-      expect(spoken).toHaveLength(6);
-      expect(spoken[5].text).toBe('hola');
 
       engine.stop();
     } finally {

@@ -327,7 +327,7 @@ export function navigateToPage(pageId: string, isVisit = false): void {
   syncScannerWithCurrentPage();
 }
 
-export function speakText(text: string, interrupt = true): void {
+export function speakText(text: string, interrupt = true, deferUntilTouchEnd = false): void {
   const settings = activeProfile.value.settings;
   const ps = activePageSet.value;
   speechEngine.speak(text, {
@@ -338,14 +338,15 @@ export function speakText(text: string, interrupt = true): void {
     pitch: settings.speechPitch,
     exceptions: settings.pronunciationExceptions,
     interrupt,
+    deferUntilTouchEnd,
   });
 }
 
-export function speakCurrentMessage(): void {
+export function speakCurrentMessage(deferUntilTouchEnd = false): void {
   const sentence = toSpokenSentence(messageSignal.value.tokens);
   if (!sentence) return;
   localPredictor.learnSentence(sentence);
-  speakText(sentence, true);
+  speakText(sentence, true, deferUntilTouchEnd);
 }
 
 export function stopAllAudioAndScan(): void {
@@ -365,7 +366,11 @@ export function applyInflectionTag(tag: string): void {
   speakText(nextWord, true);
 }
 
-export function activateElement(element: AacElement, fromScanner = false): void {
+export function activateElement(
+  element: AacElement,
+  fromScanner = false,
+  deferSpeechUntilTouchEnd = false,
+): void {
   unlockAudioOnFirstGesture();
   const settings = activeProfile.value.settings;
   const now = Date.now();
@@ -384,7 +389,7 @@ export function activateElement(element: AacElement, fromScanner = false): void 
     if (decision === 'preview') {
       auditoryPreviewIdSignal.value = element.id;
       playAudioCue('cue');
-      speakText(element.audioCue || element.label, true);
+      speakText(element.audioCue || element.label, true, deferSpeechUntilTouchEnd);
       return;
     }
     auditoryPreviewIdSignal.value = null;
@@ -416,9 +421,9 @@ export function activateElement(element: AacElement, fromScanner = false): void 
 
   if (effects.stopSound) speechEngine.stop();
   for (const phrase of effects.speakImmediate) {
-    speakText(phrase, true);
+    speakText(phrase, true, deferSpeechUntilTouchEnd);
   }
-  if (effects.speakMessage) speakCurrentMessage();
+  if (effects.speakMessage) speakCurrentMessage(deferSpeechUntilTouchEnd);
   if (effects.clearMessage) messageSignal.value = clearMessage(messageSignal.value);
   if (effects.backspace) messageSignal.value = backspaceToken(messageSignal.value);
   if (effects.undoMessage) messageSignal.value = undoMessage(messageSignal.value);

@@ -237,7 +237,7 @@ export function createDefaultSettings(): ProfileSettings {
     speechRate: 0.98,
     speechPitch: 1.0,
     pronunciationExceptions: [],
-    accessMethod: 'touch_enter',
+    accessMethod: 'touch_exit',
     dwellTimeMs: 900,
     holdDebounceMs: 120,
     scanPattern: 'row_col',

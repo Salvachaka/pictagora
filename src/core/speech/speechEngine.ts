@@ -21,6 +21,7 @@ export interface SpeakOptions {
   pitch: number;
   exceptions: PronunciationException[];
   interrupt?: boolean;
+  deferUntilTouchEnd?: boolean;
   onWordBoundary?: (charIndex: number) => void;
 }
 
@@ -96,11 +97,14 @@ export class SpeechEngine {
       }
     }
 
-    // Fallback for strict mobile browsers (e.g. iOS Safari) that reject speechSynthesis on pointerdown:
-    // if an utterance fails with 'not-allowed', immediately flush it on the pointerup/click of the same tap.
+    // Fallback for mobile browsers (iOS Safari / Android Chrome) where pointerdown is NOT
+    // an activation-triggering event for speechSynthesis.speak(): flush deferred/rejected
+    // speech synchronously inside touchend or click of the same tap.
     if (typeof window.addEventListener === 'function') {
-      const flush = () => this.flushPendingGestureRetry();
-      window.addEventListener('pointerup', flush, { capture: true, passive: true });
+      const flush = () => {
+        unlockAudioOnFirstGesture();
+        this.flushPendingGestureRetry();
+      };
       window.addEventListener('touchend', flush, { capture: true, passive: true });
       window.addEventListener('click', flush, { capture: true, passive: true });
     }
@@ -216,6 +220,18 @@ export class SpeechEngine {
     unlockAudioOnFirstGesture();
     const cleaned = applyPronunciationExceptions(rawText, options.exceptions, options.locale).trim();
     if (!cleaned) return;
+
+    if (options.deferUntilTouchEnd) {
+      if (options.interrupt !== false) {
+        this.resetPlayback(true);
+      }
+      this.pendingGestureRetry = {
+        id: this.nextId++,
+        text: cleaned,
+        options: { ...options, deferUntilTouchEnd: false },
+      };
+      return;
+    }
 
     let wasSynthActive = false;
     if (options.interrupt !== false) {

@@ -139,19 +139,25 @@ export function BoardGrid() {
         customStyle['--cell-border'] = validElement.borderColor;
       }
 
-      const handlePointerDown = () => {
+      const handlePointerDown = (e: PointerEvent) => {
         if (isEditing) return;
         if (settings.accessMethod === 'touch_enter' || settings.accessMethod === 'auditory_touch') {
-          activateElement(validElement);
+          activateElement(validElement, false, e.pointerType === 'touch');
         }
       };
 
-      const handleClick = () => {
+      const handleClick = (e: MouseEvent) => {
         if (isEditing) {
           void handleCellEditClick(col, row, validElement);
           return;
         }
-        if (settings.accessMethod === 'touch_exit' || settings.accessMethod === 'mouse_dwell' || settings.accessMethod === 'scanning') {
+        // Keyboard activation (detail === 0) works in all access modes; pointer clicks activate touch_exit/dwell/scanning
+        if (
+          e.detail === 0 ||
+          settings.accessMethod === 'touch_exit' ||
+          settings.accessMethod === 'mouse_dwell' ||
+          settings.accessMethod === 'scanning'
+        ) {
           activateElement(validElement);
         }
       };

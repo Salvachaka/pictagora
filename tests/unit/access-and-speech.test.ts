@@ -226,6 +226,25 @@ describe('Accessibility state machines & Speech utilities', () => {
       expect(spoken).toHaveLength(5);
       expect(spoken[4].text).toBe('agua');
 
+      // 6. deferUntilTouchEnd defers mobile pointerdown speech until touchend/click flush
+      mockSynth.speaking = false;
+      spoken[4].onend?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      engine.speak('hola', {
+        engine: 'browser',
+        voiceId: '',
+        locale: 'es',
+        rate: 1,
+        pitch: 1,
+        exceptions: [],
+        deferUntilTouchEnd: true,
+      });
+      expect(spoken).toHaveLength(5); // Not dispatched during touch pointerdown
+      engine.flushPendingGestureRetry(); // Dispatched synchronously on touchend/click
+      expect(spoken).toHaveLength(6);
+      expect(spoken[5].text).toBe('hola');
+
       engine.stop();
     } finally {
       vi.useRealTimers();

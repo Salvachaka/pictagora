@@ -137,6 +137,7 @@ export const es = {
     voicePitchLabel: 'Tono',
     voiceTestButton: 'Probar voz',
     voiceTestSample: 'Hola, estoy usando Pictagora para comunicarme contigo.',
+    voiceStatusLabel: 'Estado de voz',
     voiceDownloadButton: 'Preparar voz neuronal offline',
     voiceDownloadReady: 'Voz neuronal lista en caché local',
     voiceDownloadProgress: 'Preparando modelo neuronal ({percent}%)…',

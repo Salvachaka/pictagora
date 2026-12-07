@@ -1,6 +1,7 @@
 import { signal } from '@preact/signals';
 import type { PronunciationException, VoiceEngineType } from '../model/types';
 import { buildAudioCacheKey, NeuralAudioCache } from './audioCache';
+import { unlockAudioOnFirstGesture } from './audioCues';
 import { applyPronunciationExceptions } from './pronunciation';
 
 export interface VoiceOption {
@@ -34,6 +35,7 @@ export const NEURAL_SPANISH_VOICES: VoiceOption[] = [
 
 export const isSpeaking = signal(false);
 export const browserVoicesVersion = signal(0);
+export const lastSpeechStatus = signal('');
 export const neuralDownloadState = signal<{
   status: 'idle' | 'loading' | 'ready' | 'error';
   engine: VoiceEngineType | null;
@@ -118,7 +120,7 @@ export class SpeechEngine {
           score += 10;
         }
 
-        // Deprioritize iOS novelty voices so natural Spanish voices rank first
+        // Deprioritize iOS novelty voices & unloaded Enhanced/Premium variants in automatic selection
         if (
           lowerName.includes('eddy') ||
           lowerName.includes('flo') ||
@@ -132,7 +134,6 @@ export class SpeechEngine {
           score -= 40;
         }
 
-        if (lowerName.includes('enhanced') || lowerName.includes('premium')) score += 25;
         if (lowerName.includes('natural') || lowerName.includes('neural')) score += 20;
         if (
           lowerName.includes('paulina') ||
@@ -147,6 +148,9 @@ export class SpeechEngine {
           lowerName.includes('juan')
         ) {
           score += 15;
+        }
+        if (lowerName.includes('enhanced') || lowerName.includes('premium')) {
+          score -= 5;
         }
         if (lowerLang.includes('mx') || lowerLang.includes('419') || lowerLang.includes('us')) {
           score += 6;
@@ -209,6 +213,7 @@ export class SpeechEngine {
   }
 
   speak(rawText: string, options: SpeakOptions): void {
+    unlockAudioOnFirstGesture();
     const cleaned = applyPronunciationExceptions(rawText, options.exceptions, options.locale).trim();
     if (!cleaned) return;
 
@@ -259,10 +264,8 @@ export class SpeechEngine {
 
     if (cancelBrowserSynth && typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
-        const synth = window.speechSynthesis;
-        if (synth.speaking || synth.pending) {
-          synth.cancel();
-        }
+        // Always flush WebKit/Chrome queue on interrupt so iOS zombie states cannot block future speech
+        window.speechSynthesis.cancel();
       } catch {
         // Ignore
       }
@@ -277,19 +280,12 @@ export class SpeechEngine {
 
     while (this.queue.length > 0 && gen === this.generation) {
       const item = this.queue.shift()!;
-      const canUseNeural =
-        item.options.engine !== 'browser' &&
-        (this.neuralSynthesizer !== null || this.cache.size() > 0);
-
-      let spokenWithNeural = false;
-      if (canUseNeural) {
-        spokenWithNeural = await this.trySpeakNeural(item, gen);
-        if (gen !== this.generation) return;
-      }
+      const spokenWithNeural = await this.trySpeakNeural(item, gen);
+      if (gen !== this.generation) return;
 
       if (!spokenWithNeural) {
-        // IMPORTANT: Speak synchronously inside the caller's click gesture stack (zero setTimeout /
-        // zero microtask hop before synth.speak), which is strictly required by iOS WebKit (Safari & Chrome iOS).
+        // Exactly 1 microtask after synth.cancel() (via trySpeakNeural) stays inside the same
+        // user-gesture activation checkpoint on iOS WebKit while allowing cancel() to flush cleanly.
         await this.speakWithBrowser(item, gen, false);
       }
     }
@@ -383,6 +379,7 @@ export class SpeechEngine {
         utter.rate = Math.min(2, Math.max(0.5, item.options.rate || 1));
         utter.pitch = Math.min(2, Math.max(0.5, item.options.pitch || 1));
 
+        let chosenLabel = 'OS default';
         if (!useDefaultFallback) {
           const voices = synth.getVoices();
           let chosen = item.options.voiceId
@@ -403,11 +400,13 @@ export class SpeechEngine {
           if (chosen) {
             utter.voice = chosen;
             utter.lang = chosen.lang;
+            chosenLabel = `${chosen.name} (${chosen.lang})`;
           }
         }
 
         // Retain strong reference so Chrome/Safari GC cannot drop utterance mid-speech
         this.activeUtterance = utter;
+        lastSpeechStatus.value = `enviado → ${chosenLabel} (${synth.getVoices().length} voces)`;
 
         let started = false;
         let finished = false;
@@ -425,6 +424,7 @@ export class SpeechEngine {
 
         utter.onstart = () => {
           started = true;
+          lastSpeechStatus.value = `reproduciendo → ${chosenLabel}`;
         };
 
         utter.onboundary = (e) => {
@@ -434,7 +434,10 @@ export class SpeechEngine {
           }
         };
 
-        utter.onend = finish;
+        utter.onend = () => {
+          lastSpeechStatus.value = `ok → ${chosenLabel}`;
+          finish();
+        };
 
         utter.onerror = (ev) => {
           const errCode = (ev as SpeechSynthesisErrorEvent | undefined)?.error ?? '';
@@ -442,6 +445,8 @@ export class SpeechEngine {
             finish();
             return;
           }
+
+          lastSpeechStatus.value = `error (${errCode || 'unknown'}) → ${chosenLabel}`;
 
           // If a chosen/online voice errored, retry once with OS default voice (voice = null)
           if (!useDefaultFallback) {

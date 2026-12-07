@@ -160,7 +160,7 @@ describe('Accessibility state machines & Speech utilities', () => {
       expect(ranked[1].id).toBe('es-online');
       expect(ranked[2].id).toBe('en-online');
 
-      // 2. Idle speak is 100% synchronous with ZERO unnecessary cancel()
+      // 2. Speak flushes queue via cancel() and dispatches on microtask with local Spanish voice
       engine.speak('yo', {
         engine: 'browser',
         voiceId: '',
@@ -169,12 +169,13 @@ describe('Accessibility state machines & Speech utilities', () => {
         pitch: 1,
         exceptions: [],
       });
-      expect(cancelCount).toBe(0);
+      await Promise.resolve();
+      expect(cancelCount).toBe(1);
       expect(spoken).toHaveLength(1);
       expect(spoken[0].voice?.voiceURI).toBe('es-local');
       expect(isSpeaking.value).toBe(true);
 
-      // 3. Rapid interrupt cancels active utterance and speaks synchronously without stale onerror race
+      // 3. Rapid interrupt cancels active utterance and speaks cleanly without stale onerror race
       const firstUtter = spoken[0];
       engine.speak('quiero', {
         engine: 'browser',
@@ -184,9 +185,10 @@ describe('Accessibility state machines & Speech utilities', () => {
         pitch: 1,
         exceptions: [],
       });
-      expect(cancelCount).toBe(1);
+      expect(cancelCount).toBe(2);
       // Stale onerror from canceled first utterance must NOT break second utterance
       firstUtter.onerror?.({ error: 'canceled' });
+      await Promise.resolve();
       expect(spoken).toHaveLength(2);
       expect(spoken[1].text).toBe('quiero');
       expect(spoken[1].voice?.voiceURI).toBe('es-online');

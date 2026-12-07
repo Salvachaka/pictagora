@@ -1,6 +1,7 @@
 export type AudioCueKind = 'enter' | 'enter_nav' | 'exit' | 'cue' | 'timer_done';
 
 let sharedAudioCtx: AudioContext | null = null;
+let audioUnlocked = false;
 
 export function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -15,11 +16,24 @@ export function getAudioContext(): AudioContext | null {
 }
 
 /**
- * Unlocks Web Audio & warms up speechSynthesis on user pointer gestures (required on iOS/iPadOS/Android).
- * IMPORTANT: Never call speechSynthesis.speak('') + cancel() here, as an immediate cancel()
- * right before a real utterance silently drops speech on Chrome Android and Safari.
+ * Configures iOS playback audioSession (so AAC speech still works even if iPhone Silent Mode is on)
+ * and wakes CoreAudio / voice list once on the first user gesture.
  */
 export function unlockAudioOnFirstGesture(): void {
+  if (typeof navigator !== 'undefined' && 'audioSession' in navigator) {
+    try {
+      const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession;
+      if (session && session.type !== 'playback') {
+        session.type = 'playback';
+      }
+    } catch {
+      // Ignore unsupported audioSession environments
+    }
+  }
+
+  if (audioUnlocked) return;
+  audioUnlocked = true;
+
   const ctx = getAudioContext();
   if (ctx && ctx.state === 'suspended') {
     void ctx.resume().catch(() => {});

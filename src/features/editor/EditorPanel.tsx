@@ -13,7 +13,12 @@ import type {
   ToolbarLocation,
   VoiceEngineType,
 } from '../../core/model/types';
-import { browserVoicesVersion, neuralDownloadState, speechEngine } from '../../core/speech/speechEngine';
+import {
+  browserVoicesVersion,
+  lastSpeechStatus,
+  neuralDownloadState,
+  speechEngine,
+} from '../../core/speech/speechEngine';
 import { compressImageFile, createLocalBackup } from '../../core/storage/db';
 import {
   searchArasaacSymbols,
@@ -894,13 +899,20 @@ export default function EditorPanel({ onClose }: { onClose: () => void }) {
               </label>
             </div>
 
-            <button
-              type="button"
-              onClick={() => speakText(t('editor.voiceTestSample'), true)}
-              class="rounded-xl bg-[var(--accent-speak)] px-4 py-2 text-xs font-bold text-slate-950"
-            >
-              {t('editor.voiceTestButton')}
-            </button>
+            <div class="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => speakText(t('editor.voiceTestSample'), true)}
+                class="rounded-xl bg-[var(--accent-speak)] px-4 py-2 text-xs font-bold text-slate-950"
+              >
+                {t('editor.voiceTestButton')}
+              </button>
+              {lastSpeechStatus.value && (
+                <span class="text-xs font-medium text-[var(--ink-muted)]">
+                  {t('editor.voiceStatusLabel')}: {lastSpeechStatus.value}
+                </span>
+              )}
+            </div>
 
             {/* Pronunciation Exceptions */}
             <div class="border-t border-[var(--border-subtle)] pt-3">

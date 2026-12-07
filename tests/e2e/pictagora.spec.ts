@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 
 const VIEWPORTS = [
   { name: 'mobile-375x667', width: 375, height: 667 },
+  { name: 'iphone16-promax-440x956', width: 440, height: 956 },
   { name: 'ipad-portrait-768x1024', width: 768, height: 1024 },
   { name: 'ipad-landscape-1024x768', width: 1024, height: 768 },
   { name: 'desktop-1440x900', width: 1440, height: 900 },
@@ -9,16 +10,51 @@ const VIEWPORTS = [
 
 test.describe('Pictagora E2E — Responsividad, Guest-First, Offline, Sync y Accesibilidad', () => {
   for (const vp of VIEWPORTS) {
-    test(`renders without horizontal overflow on ${vp.name}`, async ({ page }) => {
+    test(`renders without horizontal overflow or overlapping toolbar controls on ${vp.name}`, async ({ page }) => {
       await page.setViewportSize({ width: vp.width, height: vp.height });
       await page.goto('/');
       await expect(page.getByRole('grid')).toBeVisible();
 
-      const overflow = await page.evaluate(() => ({
-        scrollWidth: document.documentElement.scrollWidth,
-        innerWidth: window.innerWidth,
-      }));
-      expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.innerWidth);
+      const metrics = await page.evaluate(() => {
+        const navButtons = Array.from(document.querySelectorAll('nav button'))
+          .map((el) => {
+            const r = el.getBoundingClientRect();
+            return {
+              label: el.getAttribute('aria-label') || el.textContent?.trim() || '',
+              left: r.left,
+              right: r.right,
+              top: r.top,
+              bottom: r.bottom,
+              width: r.width,
+              height: r.height,
+            };
+          })
+          .filter((r) => r.width > 0 && r.height > 0);
+
+        const overlaps: string[] = [];
+        for (let i = 0; i < navButtons.length; i++) {
+          for (let j = i + 1; j < navButtons.length; j++) {
+            const a = navButtons[i];
+            const b = navButtons[j];
+            const xOverlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+            const yOverlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+            if (xOverlap > 1 && yOverlap > 1) {
+              overlaps.push(`${a.label} <-> ${b.label}`);
+            }
+          }
+        }
+
+        return {
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          visibleNavCount: navButtons.length,
+          overlaps,
+        };
+      });
+
+      expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.innerWidth);
+      expect(metrics.visibleNavCount).toBeGreaterThanOrEqual(5);
+      expect(metrics.overlaps).toEqual([]);
     });
   }
 

@@ -1,15 +1,7 @@
 export type AudioCueKind = 'enter' | 'enter_nav' | 'exit' | 'cue' | 'timer_done';
 
 let sharedAudioCtx: AudioContext | null = null;
-let silentPrimerAudio: HTMLAudioElement | null = null;
 let audioUnlocked = false;
-let visibilityHookAttached = false;
-
-// 1-sample silent PCM WAV (46 bytes) — playing a non-muted silent <audio> element on a user tap
-// switches iOS Safari & Chrome iOS (WKWebView) from Ambient to Media Playback audio session,
-// which helps bypass the hardware Silent Mode switch.
-const SILENT_WAV_DATA_URI =
-  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
 export function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -24,46 +16,13 @@ export function getAudioContext(): AudioContext | null {
 }
 
 /**
- * Configures iOS playback audioSession + silent HTML5 <audio> primer (so AAC audio uses the
- * Media Playback channel instead of Ambient) and wakes CoreAudio / voice list on user gesture.
+ * Unlocks Web Audio & speechSynthesis once on the first user gesture (proven on iOS Safari & Chrome iOS).
+ * IMPORTANT: Do NOT play an HTML5 <audio> element or mutate navigator.audioSession here, as both
+ * hijack iOS AVAudioSession away from AVSpeechSynthesizer and silence speechSynthesis.
  */
 export function unlockAudioOnFirstGesture(): void {
-  if (typeof document !== 'undefined' && !visibilityHookAttached) {
-    visibilityHookAttached = true;
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') {
-        audioUnlocked = false;
-      }
-    });
-  }
-
-  if (typeof navigator !== 'undefined' && 'audioSession' in navigator) {
-    try {
-      const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession;
-      if (session && session.type !== 'playback') {
-        session.type = 'playback';
-      }
-    } catch {
-      // Ignore unsupported audioSession environments
-    }
-  }
-
   if (audioUnlocked) return;
   audioUnlocked = true;
-
-  if (typeof Audio !== 'undefined') {
-    try {
-      if (!silentPrimerAudio) {
-        silentPrimerAudio = new Audio(SILENT_WAV_DATA_URI);
-        silentPrimerAudio.setAttribute('playsinline', '');
-        silentPrimerAudio.preload = 'auto';
-        silentPrimerAudio.volume = 0.01;
-      }
-      void silentPrimerAudio.play().catch(() => {});
-    } catch {
-      // Ignore restricted environments
-    }
-  }
 
   const ctx = getAudioContext();
   if (ctx && ctx.state === 'suspended') {
@@ -71,10 +30,10 @@ export function unlockAudioOnFirstGesture(): void {
   }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
-      window.speechSynthesis.getVoices();
-      if (window.speechSynthesis.paused) {
-        window.speechSynthesis.resume();
-      }
+      const silent = new SpeechSynthesisUtterance('');
+      silent.volume = 0;
+      window.speechSynthesis.speak(silent);
+      window.speechSynthesis.cancel();
     } catch {
       // Ignore browser restrictions
     }

@@ -1,7 +1,15 @@
 export type AudioCueKind = 'enter' | 'enter_nav' | 'exit' | 'cue' | 'timer_done';
 
 let sharedAudioCtx: AudioContext | null = null;
+let silentPrimerAudio: HTMLAudioElement | null = null;
 let audioUnlocked = false;
+let visibilityHookAttached = false;
+
+// 1-sample silent PCM WAV (46 bytes) — playing a non-muted silent <audio> element on a user tap
+// switches iOS Safari & Chrome iOS (WKWebView) from Ambient to Media Playback audio session,
+// which helps bypass the hardware Silent Mode switch.
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
 export function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -16,10 +24,19 @@ export function getAudioContext(): AudioContext | null {
 }
 
 /**
- * Configures iOS playback audioSession (so AAC speech still works even if iPhone Silent Mode is on)
- * and wakes CoreAudio / voice list once on the first user gesture.
+ * Configures iOS playback audioSession + silent HTML5 <audio> primer (so AAC audio uses the
+ * Media Playback channel instead of Ambient) and wakes CoreAudio / voice list on user gesture.
  */
 export function unlockAudioOnFirstGesture(): void {
+  if (typeof document !== 'undefined' && !visibilityHookAttached) {
+    visibilityHookAttached = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        audioUnlocked = false;
+      }
+    });
+  }
+
   if (typeof navigator !== 'undefined' && 'audioSession' in navigator) {
     try {
       const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession;
@@ -33,6 +50,20 @@ export function unlockAudioOnFirstGesture(): void {
 
   if (audioUnlocked) return;
   audioUnlocked = true;
+
+  if (typeof Audio !== 'undefined') {
+    try {
+      if (!silentPrimerAudio) {
+        silentPrimerAudio = new Audio(SILENT_WAV_DATA_URI);
+        silentPrimerAudio.setAttribute('playsinline', '');
+        silentPrimerAudio.preload = 'auto';
+        silentPrimerAudio.volume = 0.01;
+      }
+      void silentPrimerAudio.play().catch(() => {});
+    } catch {
+      // Ignore restricted environments
+    }
+  }
 
   const ctx = getAudioContext();
   if (ctx && ctx.state === 'suspended') {

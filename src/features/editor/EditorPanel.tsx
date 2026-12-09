@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { availableLocales, currentLocale, t, tList } from '../../core/i18n';
 import { resolvePageLayout } from '../../core/model/commandEngine';
 import { exportPageSetToObz, importObfBoard, importObzToPageSet, type ObfBoard } from '../../core/model/obfAdapter';
@@ -115,8 +115,14 @@ export default function EditorPanel({ onClose }: { onClose: () => void }) {
   const [excFrom, setExcFrom] = useState('');
   const [excTo, setExcTo] = useState('');
 
+  const selectedCellKey = selectedCell
+    ? `${selectedCell.col}:${selectedCell.row}:${selectedCell.elementId ?? ''}`
+    : '';
+  const lastSyncedCellKeyRef = useRef(selectedCellKey);
+
   useEffect(() => {
-    if (!selectedCell) return;
+    if (!selectedCell || selectedCellKey === lastSyncedCellKeyRef.current) return;
+    lastSyncedCellKeyRef.current = selectedCellKey;
     const el = selectedCell.elementId ? ps.elements[selectedCell.elementId] : undefined;
     const pl = layout?.placements.find(
       (p) => p.col === selectedCell.col && p.row === selectedCell.row,
@@ -127,7 +133,7 @@ export default function EditorPanel({ onClose }: { onClose: () => void }) {
     setVisible(pl?.visible ?? true);
     setSymbol(el?.symbol);
     setTab('cell');
-  }, [selectedCell?.col, selectedCell?.row, selectedCell?.elementId]);
+  }, [selectedCellKey]);
 
   const handleSaveCell = async (e: Event) => {
     e.preventDefault();

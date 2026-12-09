@@ -103,6 +103,7 @@ export const auditoryPreviewIdSignal = signal<string | null>(null);
 let toastTimeout: ReturnType<typeof setTimeout> | null = null;
 let lastTapAt = 0;
 let lastTappedElementId: string | null = null;
+let hasLocalProfileMutation = false;
 
 export const activeProfile = computed<UserProfile>(() => {
   const list = profilesSignal.value;
@@ -187,17 +188,15 @@ export async function initializeStore(): Promise<void> {
 
     customAssetsSignal.value = assets;
 
-    if (storedProfiles.length > 0) {
+    if (storedProfiles.length > 0 && !hasLocalProfileMutation) {
       profilesSignal.value = storedProfiles;
       const validId =
         savedActiveId && storedProfiles.some((p) => p.id === savedActiveId)
           ? savedActiveId
           : storedProfiles[0].id;
       activeProfileIdSignal.value = validId;
-    } else {
-      const initial = createStarterProfile();
-      profilesSignal.value = [initial];
-      activeProfileIdSignal.value = initial.id;
+    } else if (storedProfiles.length === 0) {
+      const initial = activeProfile.value;
       await saveProfile(initial);
       await setMeta('activeProfileId', initial.id);
     }
@@ -229,6 +228,7 @@ export function applyThemeAttribute(highContrast: boolean): void {
 }
 
 export async function updateActiveProfile(updater: (profile: UserProfile) => UserProfile): Promise<void> {
+  hasLocalProfileMutation = true;
   const current = activeProfile.value;
   const nextRaw = updater(current);
   const updatedAt = Date.now();
